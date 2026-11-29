@@ -45,8 +45,9 @@ export interface Txn {
   categoryId: string; tags: string[];
 }
 export interface Budget { id: string; name: string; order: number }
-/** `done` = already spent / closed: still shown (struck through) but not counted in the total. */
-export interface BudgetLine { id: string; budgetId: string; label: string; amount: string; order: number; done: boolean }
+/** `done` = already spent / closed: still shown (struck through) but not counted in the total.
+ *  `skip` = not needed for now: shown faded, not counted, can be switched back on any time. */
+export interface BudgetLine { id: string; budgetId: string; label: string; amount: string; order: number; done: boolean; heading: boolean; skip: boolean }
 export interface Reminder {
   id: string; title: string; date: string; kind: ReminderKind; repeat: Repeat; amount: number;
   walletId: string; leadDays: number; lastDone: string; done: boolean;

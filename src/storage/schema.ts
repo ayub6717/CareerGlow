@@ -52,7 +52,7 @@ export const SCHEMA: Schema = {
   },
   categories: { sheet: 'Categories', fields: { id: 'string', name: 'string', kind: 'string', icon: 'string', color: 'string', order: 'number' } },
   budgets: { sheet: 'Budgets', fields: { id: 'string', name: 'string', order: 'number' }, cascade: [{ table: 'budgetLines', key: 'budgetId' }] },
-  budgetLines: { sheet: 'Budget Lines', fields: { id: 'string', budgetId: 'string', label: 'string', amount: 'string', order: 'number', done: 'boolean' } },
+  budgetLines: { sheet: 'Budget Lines', fields: { id: 'string', budgetId: 'string', label: 'string', amount: 'string', order: 'number', done: 'boolean', heading: 'boolean', skip: 'boolean' } },
   reminders: {
     sheet: 'Reminders',
     fields: {

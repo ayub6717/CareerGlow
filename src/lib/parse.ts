@@ -28,13 +28,16 @@ export function parseAmount(input: string | number | null | undefined): number {
   return sum;
 }
 
-/** "laptop: 120k" lines → [{label, amount}] */
-export function parseBudgetLines(text: string): { label: string; amount: string }[] {
-  return text.split(/\n+/).map((l) => l.trim().replace(/^[-*•\d.)\s]+(?=\D)/, '')).filter(Boolean).map((ln) => {
+/** "laptop: 120k" lines → [{label, amount}]. A line like "# Chicken" or "Chicken:" (no amount) is a section heading. */
+export function parseBudgetLines(text: string): { label: string; amount: string; heading?: boolean }[] {
+  return text.split(/\n+/).map((l) => l.trim()).filter(Boolean).map((raw) => {
+    const h = raw.match(/^#+\s*(.+)$/) || raw.match(/^(.*\S)\s*:$/);
+    if (h) return { label: h[1].trim(), amount: '', heading: true };
+    const ln = raw.replace(/^(?:[-*•]+\s*|\d+[.)]\s+)/, ''); // drop bullets / “1.” numbering, but keep “2 farm”
     const m = ln.match(/^(.*?)\s*[:=–—]\s*(.+)$/) || ln.match(/^(.*\S)\s+-\s+(.+)$/) || ln.match(/^(.*\S)\s+(\S+)$/);
     if (m && Number.isFinite(parseAmount(m[2]))) return { label: m[1].trim(), amount: m[2].trim() };
     return { label: ln, amount: '' };
-  });
+  }).filter((r) => r.label || r.amount);
 }
 
 /** Outline → topics with subtopics. "- x" or indented lines are subtopics; "Topic: a, b" also works. */
@@ -109,3 +112,10 @@ export const FORGOTTEN_COSTS: Record<Area, string[]> = {
   Family: ['Travel & logistics', 'Gifts & extras'],
   Other: [],
 };
+
+/** Bullets / tick boxes that notes apps put in front of list lines (•, -, ☐, ✓, ², 1. …) */
+const LIST_MARK = /^(?:[\s\u00B2\u00B3\u00B9\u2070-\u209F•·◦▪▫■□●○◆◇►▶➤→✓✔☐☑☒✗✘*–—-]+|\d+[.)]\s+)+/u;
+/** Copied list → one item name per line, exactly as written (only the bullet in front is removed). */
+export function parseCopiedItems(text: string): string[] {
+  return text.replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(LIST_MARK, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+}

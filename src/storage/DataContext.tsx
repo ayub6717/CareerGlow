@@ -41,6 +41,8 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
   const failed = useRef<Op[]>([]);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const lastLoad = useRef(0);
+  /** Bumped on every local change, so a refresh that was fetched before the change is never applied over it. */
+  const edits = useRef(0);
 
   const commit = (next: DB) => { dbRef.current = next; setDb(next); };
 
@@ -106,9 +108,18 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
   }, [run]);
 
   const load = useCallback(async (silent = false) => {
-    if (!silent) setLoadState('loading');
+    if (!silent) {
+      // save everything typed so far before reading the sheet again — otherwise the reload would bring back old values
+      flushTimers();
+      await queue.current;
+      setLoadState('loading');
+    }
+    const seq = edits.current;
     try {
       const r = await storage.loadAll();
+      // Background refresh (tab focus): if you edited anything while it was loading, or a save is still on its way,
+      // keep what's on screen — applying the older sheet copy is what made freshly typed values vanish.
+      if (silent && (edits.current !== seq || pending.current > 0 || timers.current.size > 0 || failed.current.length > 0)) return;
       commit(r.db);
       setWarnings(r.warnings);
       setLoadState('ready');
@@ -119,7 +130,7 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
       if (silent) notify(`Couldn't refresh: ${msg}`, 'error');
       else { setLoadError(msg); setLoadState('error'); }
     }
-  }, [storage, notify]);
+  }, [storage, notify, flushTimers]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -146,6 +157,7 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
   }, [flushTimers]);
 
   const create: Ctx['create'] = useCallback((table, recs, toast) => {
+    edits.current++;
     const list = (Array.isArray(recs) ? recs : [recs]) as { id: string }[];
     const cur = dbRef.current[table] as { id: string }[];
     const fresh = list.filter((r) => !cur.some((c) => c.id === r.id)); // no duplicate ids locally
@@ -156,6 +168,7 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
   }, [run]);
 
   const update: Ctx['update'] = useCallback((table, id, patch, opts) => {
+    edits.current++;
     const cur = dbRef.current[table] as { id: string }[];
     if (!cur.some((r) => r.id === id)) return;
     commit({ ...dbRef.current, [table]: cur.map((r) => (r.id === id ? { ...r, ...patch } : r)) } as DB);
@@ -163,6 +176,7 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
   }, [schedule]);
 
   const remove: Ctx['remove'] = useCallback((table, id, toast) => {
+    edits.current++;
     // collect cascading children (e.g. skill → topics → subtopics)
     const byTable = new Map<TableName, Set<string>>();
     const add = (t: TableName, i: string) => {
