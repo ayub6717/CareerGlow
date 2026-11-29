@@ -585,7 +585,13 @@ function BudgetEditor() {
               {done.length > 0 && <div className="num mt-1 text-[13px] text-mint-ink">✓ Done (not counted): {tk(doneSum)}</div>}
               {skipped.length > 0 && <div className="num mt-1 text-[13px] text-rose-ink">⏸ Paused (not counted): {tk(skipSum)}</div>}
               {minus.length > 0 && <div className="num mt-1 text-[13px] text-mute"><span className="text-mint-ink">+{tk(added)}</span> <span className="text-rose-ink">−{tk(taken)}</span></div>}</div>
-            <div className="text-right"><div className={`num text-[30px] ${total < 0 ? 'text-rose-ink' : 'text-pri-ink'}`}>{tk(total)}</div>{Math.abs(total) >= 1e5 && <div className="text-[13px] text-mute">≈ {tkS(total)}</div>}</div>
+            <div className="text-right"><div className={`num text-[30px] ${total < 0 ? 'text-rose-ink' : 'text-pri-ink'}`}>{tk(total)}</div>{Math.abs(total) >= 1e5 && <div className="text-[13px] text-mute">≈ {tkS(total)}</div>}
+              {(done.length > 0 || skipped.length > 0) && (
+                <div className="mt-1 text-[12.5px] leading-snug text-rose-ink/75" title="The whole budget, if the done and paused lines were counted too">
+                  <div>Full budget <span className="num">{tk(total + doneSum + skipSum)}</span></div>
+                  <div className="text-[12px]">−<span className="num">{tk(doneSum + skipSum)}</span> {done.length && skipped.length ? 'done & paused' : done.length ? 'done' : 'paused'}</div>
+                </div>
+              )}</div>
           </div>
         </Card>
 
