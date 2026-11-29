@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { DB, TableName, Tables } from '../types';
+import type { DB, TableName, Tables, TrashItem, View } from '../types';
 import { SCHEMA, emptyDB } from './schema';
+import { NO_TRASH, PARENTS, TABLE_LABEL, TABLE_VIEW, groupTrash, isExpired, labelOf, splitData } from '../lib/trash';
 import type { StorageService } from './storage';
 
 type Op = { kind: 'upsert'; table: TableName; id: string } | { kind: 'upsertMany'; table: TableName; ids: string[] } | { kind: 'remove'; items: { table: TableName; ids: string[] }[] };
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
-export interface Toast { id: number; text: string; tone: 'ok' | 'error' }
+export interface ToastAction { label: string; run: () => void }
+export interface Toast { id: number; text: string; tone: 'ok' | 'error'; action?: ToastAction }
 
 interface Ctx {
   db: DB;
@@ -18,10 +20,15 @@ interface Ctx {
   reload: () => Promise<void>;
   create: <T extends TableName>(table: T, recs: Tables[T] | Tables[T][], toast?: string) => void;
   update: <T extends TableName>(table: T, id: string, patch: Partial<Tables[T]>, opts?: { debounce?: boolean; toast?: string }) => void;
-  remove: (table: TableName, id: string, toast?: string) => void;
+  /** Moves the record (and its children) to the Recycle bin. Deleting from the bin itself is permanent. */
+  remove: (table: TableName, id: string, toast?: string, opts?: { bin?: boolean }) => void;
+  /** Puts a deleted batch back exactly where it was (and its parent, if that was deleted too). */
+  restoreTrash: (batch: string) => { view?: View; count: number };
+  /** Deletes bin entries for good. */
+  purgeTrash: (batches: string[]) => void;
   setSetting: (key: string, value: string | number, debounce?: boolean) => void;
   toasts: Toast[];
-  notify: (text: string, tone?: 'ok' | 'error') => void;
+  notify: (text: string, tone?: 'ok' | 'error', action?: ToastAction) => void;
 }
 
 const DataContext = createContext<Ctx | null>(null);
@@ -46,10 +53,11 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
 
   const commit = (next: DB) => { dbRef.current = next; setDb(next); };
 
-  const notify = useCallback((text: string, tone: 'ok' | 'error' = 'ok') => {
+  const notify = useCallback((text: string, tone: 'ok' | 'error' = 'ok', action?: ToastAction) => {
     const id = Date.now() + Math.random();
-    setToasts((t) => [...t.slice(-2), { id, text, tone }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === 'error' ? 6000 : 2600);
+    const wrapped = action && { ...action, run: () => { setToasts((t) => t.filter((x) => x.id !== id)); action.run(); } };
+    setToasts((t) => [...t.slice(-2), { id, text, tone, action: wrapped }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === 'error' || action ? 6500 : 2600);
   }, []);
 
   const refreshSave = useCallback((err?: string) => {
@@ -107,6 +115,21 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
     }
   }, [run]);
 
+  /** Permanently removes rows (no Recycle bin). */
+  const hardRemove = useCallback((items: { table: TableName; ids: string[] }[], toast?: string) => {
+    const list = items.filter((x) => x.ids.length);
+    if (!list.length) return;
+    edits.current++;
+    const next = { ...dbRef.current } as Record<TableName, { id: string }[]>;
+    list.forEach(({ table, ids }) => {
+      const set = new Set(ids);
+      next[table] = next[table].filter((r) => !set.has(r.id));
+      ids.forEach((i) => { const k = `${table}:${i}`; const tm = timers.current.get(k); if (tm) { clearTimeout(tm); timers.current.delete(k); } });
+    });
+    commit(next as DB);
+    run({ kind: 'remove', items: list }, toast);
+  }, [run]);
+
   const load = useCallback(async (silent = false) => {
     if (!silent) {
       // save everything typed so far before reading the sheet again — otherwise the reload would bring back old values
@@ -125,12 +148,15 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
       setLoadState('ready');
       setLoadError('');
       lastLoad.current = Date.now();
+      // Recycle bin: anything deleted more than 7 days ago goes for good
+      const old = r.db.trash.filter((t) => isExpired(t.deletedAt)).map((t) => t.id);
+      if (old.length) hardRemove([{ table: 'trash', ids: old }]);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not load your data.';
       if (silent) notify(`Couldn't refresh: ${msg}`, 'error');
       else { setLoadError(msg); setLoadState('error'); }
     }
-  }, [storage, notify, flushTimers]);
+  }, [storage, notify, flushTimers, hardRemove]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -175,8 +201,11 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
     schedule(table, id, !!opts?.debounce, opts?.toast);
   }, [schedule]);
 
-  const remove: Ctx['remove'] = useCallback((table, id, toast) => {
-    edits.current++;
+  /** Deletes done within a moment of each other (a bulk delete, an account with its transactions) share one bin entry and one toast. */
+  const batchRef = useRef<{ id: string; at: number; tops: number; toast?: string; timer?: ReturnType<typeof setTimeout> } | null>(null);
+  const restoreRef = useRef<(batch: string) => { view?: View; count: number }>(() => ({ count: 0 }));
+
+  const remove: Ctx['remove'] = useCallback((table, id, toast, opts) => {
     // collect cascading children (e.g. skill → topics → subtopics)
     const byTable = new Map<TableName, Set<string>>();
     const add = (t: TableName, i: string) => {
@@ -188,14 +217,80 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
       }
     };
     add(table, id);
-    const next = { ...dbRef.current } as Record<TableName, { id: string }[]>;
-    byTable.forEach((ids, t) => {
-      next[t] = next[t].filter((r) => !ids.has(r.id));
-      ids.forEach((i) => { const k = `${t}:${i}`; const tm = timers.current.get(k); if (tm) { clearTimeout(tm); timers.current.delete(k); } });
+    const items = [...byTable].map(([t, ids]) => ({ table: t, ids: [...ids] }));
+    if (NO_TRASH.includes(table) || opts?.bin === false) { hardRemove(items, toast); return; }
+    const top = (dbRef.current[table] as { id: string }[]).find((r) => r.id === id);
+    if (!top) return;
+
+    // 1) copy everything into the Recycle bin first…
+    const now = Date.now();
+    let b = batchRef.current;
+    if (!b || now - b.at > 400) b = batchRef.current = { id: `b${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: now, tops: 0, toast };
+    b.at = now; b.tops++; if (toast) b.toast = toast;
+    const deletedAt = new Date(now).toISOString();
+    const rows: TrashItem[] = [];
+    items.forEach(({ table: t, ids }) => {
+      const recs = dbRef.current[t] as unknown as Record<string, unknown>[];
+      ids.forEach((rid) => {
+        const rec = recs.find((r) => r.id === rid);
+        if (!rec) return;
+        const label = labelOf(t, rec);
+        splitData(JSON.stringify(rec)).forEach((data, part) => rows.push({ id: `${b!.id}-${t}-${rid}-${part}`, batch: b!.id, table: t, recordId: rid, top: t === table && rid === id, label, data, part, deletedAt }));
+      });
     });
-    commit(next as DB);
-    run({ kind: 'remove', items: [...byTable].map(([t, ids]) => ({ table: t, ids: [...ids] })) }, toast);
-  }, [run]);
+    edits.current++;
+    commit({ ...dbRef.current, trash: [...dbRef.current.trash, ...rows] });
+    if (rows.length > 1) run({ kind: 'upsertMany', table: 'trash', ids: rows.map((r) => r.id) });
+    else if (rows.length) run({ kind: 'upsert', table: 'trash', id: rows[0].id });
+    // 2) …then remove it from its own sheet
+    hardRemove(items);
+
+    // one toast per delete action, with Undo
+    const bb = b;
+    if (bb.timer) clearTimeout(bb.timer);
+    bb.timer = setTimeout(() => {
+      const what = bb.toast || (bb.tops === 1 ? `${TABLE_LABEL[table][0][0].toUpperCase()}${TABLE_LABEL[table][0].slice(1)} deleted` : `${bb.tops} items deleted`);
+      notify(`${what} — moved to Recycle bin`, 'ok', { label: 'Undo', run: () => { restoreRef.current(bb.id); } });
+    }, 120);
+  }, [run, hardRemove, notify]);
+
+  const restoreTrash: Ctx['restoreTrash'] = useCallback((batch) => {
+    const all = groupTrash(dbRef.current.trash);
+    const done = new Set<string>();
+    let first: TableName | undefined, count = 0;
+    const put = (bid: string) => {
+      if (done.has(bid)) return;
+      done.add(bid);
+      const b = all.find((x) => x.batch === bid);
+      if (!b) return;
+      const inBatch = new Set(b.items.map((x) => `${x.table}:${x.recordId}`));
+      // the parent (e.g. the budget of a line, the notebook of a page) was deleted separately → bring it back first
+      for (const it of b.items) {
+        if (!it.rec) continue;
+        for (const p of PARENTS[it.table] ?? []) {
+          const pid = String(it.rec[p.key] ?? '');
+          if (!pid || inBatch.has(`${p.table}:${pid}`) || (dbRef.current[p.table] as { id: string }[]).some((r) => r.id === pid)) continue;
+          const holder = all.find((x) => x.items.some((y) => y.table === p.table && y.recordId === pid));
+          if (holder) put(holder.batch);
+        }
+      }
+      const byTable = new Map<TableName, Record<string, unknown>[]>();
+      b.items.forEach((it) => { if (it.rec) byTable.set(it.table, [...(byTable.get(it.table) ?? []), it.rec]); });
+      byTable.forEach((recs, t) => create(t, recs as never));
+      const topItem = b.items.find((x) => x.top) ?? b.items[0];
+      if (!first && topItem) first = topItem.table;
+      count += b.items.filter((x) => x.top).length || 1;
+      hardRemove([{ table: 'trash', ids: b.rowIds }]);
+    };
+    put(batch);
+    return { view: first ? TABLE_VIEW[first] : undefined, count };
+  }, [create, hardRemove]);
+  restoreRef.current = (batch) => { const r = restoreTrash(batch); if (r.count) notify('Restored'); return r; };
+
+  const purgeTrash: Ctx['purgeTrash'] = useCallback((batches) => {
+    const set = new Set(batches);
+    hardRemove([{ table: 'trash', ids: dbRef.current.trash.filter((t) => set.has(t.batch)).map((t) => t.id) }]);
+  }, [hardRemove]);
 
   const setSetting: Ctx['setSetting'] = useCallback((key, value, debounce = true) => {
     const v = String(value);
@@ -210,8 +305,8 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
   }, [run]);
 
   const value = useMemo<Ctx>(() => ({
-    db, storage, loadState, loadError, warnings, save, retrySave, reload: () => load(), create, update, remove, setSetting, toasts, notify,
-  }), [db, storage, loadState, loadError, warnings, save, retrySave, load, create, update, remove, setSetting, toasts, notify]);
+    db, storage, loadState, loadError, warnings, save, retrySave, reload: () => load(), create, update, remove, restoreTrash, purgeTrash, setSetting, toasts, notify,
+  }), [db, storage, loadState, loadError, warnings, save, retrySave, load, create, update, remove, restoreTrash, purgeTrash, setSetting, toasts, notify]);
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }

@@ -105,7 +105,7 @@ export function AccountForm({ id }: { id: string }) {
           <button type="button" className="btn btn-primary min-h-12 flex-1 text-[17px]" onClick={save}>{existing ? 'Save' : 'Add account'}</button>
           {existing && <ConfirmButton confirmText="Tap again — removes its transactions too" onConfirm={() => {
             db.txns.filter((t) => t.walletId === existing.id || t.toWalletId === existing.id).forEach((t) => remove('txns', t.id));
-            remove('wallets', existing.id, 'Account removed');
+            remove('wallets', existing.id, 'Account deleted');
             go('accounts');
           }}>Delete</ConfirmButton>}
         </div>

@@ -23,12 +23,13 @@ import Jobs from '../../features/career/Jobs';
 import Skills from '../../features/career/Skills';
 import Content from '../../features/content/Content';
 import Review from '../../features/review/Review';
+import Trash from '../../features/trash/Trash';
 
 const TITLES: Record<View, string> = {
   overview: 'Overview', goals: 'Goals & Plans', goal: 'Goal', tasks: 'Tasks', wallets: 'Spending', budget: 'Budget Calculator',
   reminders: 'Reminders', jobs: 'Job Applications', skills: 'Skills & Learning', content: 'Content', review: 'Review',
   money: 'Spending', 'money-cat': 'Transactions', 'money-add': 'Add transaction', 'money-edit': 'Edit transaction', categories: 'Categories',
-  accounts: 'Accounts', account: 'Account', transfers: 'Transfer history', transfer: 'Transfer', plan: 'Monthly plan', notes: 'Notes',
+  accounts: 'Accounts', account: 'Account', transfers: 'Transfer history', transfer: 'Transfer', plan: 'Monthly plan', notes: 'Notes', trash: 'Recycle bin',
 };
 type Group = 'money' | 'career';
 const GROUP_OF: Partial<Record<View, Group>> = {
@@ -50,6 +51,7 @@ export default function AppShell({ onDisconnect }: { onDisconnect?: (forget: boo
   useEffect(() => { setMenu(false); }, [view]);
   useEffect(() => { if (group) setOpen((o) => ({ ...o, [group]: true })); }, [group]);
 
+  const binCount = new Set(db.trash.map((t) => t.batch)).size;
   const badge = db.reminders.filter((r) => { const g = reminderInfo(r).group; return g === 'overdue' || g === 'soon'; }).length;
 
   if (loadState === 'loading') {
@@ -72,6 +74,7 @@ export default function AppShell({ onDisconnect }: { onDisconnect?: (forget: boo
       className={`flex w-full items-center gap-3 rounded-[10px] px-3 text-left font-medium transition-colors ${sub ? 'min-h-10 text-[15px]' : 'min-h-11'} ${active === v ? 'bg-pri-soft font-semibold text-pri-ink' : 'text-mute hover:bg-line-soft hover:text-ink'}`}>
       {icon && <Icon name={icon} />}{children}
       {v === 'reminders' && badge > 0 && <span className="ml-auto rounded-full bg-amber-soft px-2 text-[13px] text-amber-ink">{badge}</span>}
+      {v === 'trash' && binCount > 0 && <span className="ml-auto rounded-full bg-line-soft px-2 text-[13px] text-mute">{binCount}</span>}
     </button>
   );
   const GroupHead = ({ g, icon, label }: { g: Group; icon: string; label: string }) => (
@@ -95,6 +98,8 @@ export default function AppShell({ onDisconnect }: { onDisconnect?: (forget: boo
       {open.career && <Sub><NavItem v="jobs" sub>Job Applications</NavItem><NavItem v="skills" sub>Skills &amp; Learning</NavItem></Sub>}
       <NavItem v="content" icon="play">Content</NavItem>
       <NavItem v="review" icon="chart">Review</NavItem>
+      <div className="my-1.5 h-px bg-line-soft" />
+      <NavItem v="trash" icon="trash">Recycle bin</NavItem>
     </nav>
   );
 
@@ -120,6 +125,7 @@ export default function AppShell({ onDisconnect }: { onDisconnect?: (forget: boo
       case 'skills': return <Skills />;
       case 'content': return <Content />;
       case 'review': return <Review />;
+      case 'trash': return <Trash />;
       default: return <Overview />;
     }
   })();
@@ -168,7 +174,7 @@ export default function AppShell({ onDisconnect }: { onDisconnect?: (forget: boo
         <Tab on={active === 'goals'} icon="target" label="Goals" onClick={() => go('goals')} />
         <Tab on={group === 'money'} icon="wallet" label="Money" onClick={() => go('money')} />
         <Tab on={group === 'career'} icon="briefcase" label="Career" onClick={() => go('jobs')} />
-        <Tab on={menu || ['tasks', 'notes', 'reminders', 'content', 'review'].includes(active)} icon="menu" label="More" onClick={() => setMenu(true)} />
+        <Tab on={menu || ['tasks', 'notes', 'reminders', 'content', 'review', 'trash'].includes(active)} icon="menu" label="More" onClick={() => setMenu(true)} />
       </nav>
 
       {menu && (
@@ -253,7 +259,10 @@ function Toasts() {
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-[calc(76px+env(safe-area-inset-bottom))] z-40 flex flex-col items-center gap-2 px-4 md:bottom-6" aria-live="polite">
       {toasts.map((t) => (
-        <div key={t.id} className={`pointer-events-auto max-w-[420px] rounded-xl px-4 py-2.5 text-[14px] shadow-pop ${t.tone === 'error' ? 'bg-rose-soft text-rose-ink' : 'bg-card text-ink border border-line'}`}>{t.text}</div>
+        <div key={t.id} className={`pointer-events-auto flex max-w-[460px] items-center gap-3 rounded-xl px-4 py-2.5 text-[14px] shadow-pop ${t.tone === 'error' ? 'bg-rose-soft text-rose-ink' : 'bg-card text-ink border border-line'}`}>
+          <span>{t.text}</span>
+          {t.action && <button type="button" className="-my-1 shrink-0 rounded-lg px-2.5 py-1.5 font-semibold text-pri-ink hover:bg-pri-soft" onClick={t.action.run}>{t.action.label}</button>}
+        </div>
       ))}
     </div>
   );

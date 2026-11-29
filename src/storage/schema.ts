@@ -104,6 +104,10 @@ export const SCHEMA: Schema = {
     sheet: 'Note Pages',
     fields: { id: 'string', sectionId: 'string', notebookId: 'string', title: 'string', body: 'string', level: 'number', order: 'number', createdAt: 'string', updatedAt: 'string' },
   },
+  trash: {
+    sheet: 'Recycle Bin',
+    fields: { id: 'string', batch: 'string', table: 'string', recordId: 'string', top: 'boolean', label: 'string', data: 'string', part: 'number', deletedAt: 'string' },
+  },
 };
 
 export const TABLES = Object.keys(SCHEMA) as TableName[];

@@ -117,7 +117,20 @@ function groupsOf(lines: BudgetLine[]) {
   return out;
 }
 
+/** No budgets yet → a simple start screen. Kept as its own component so the editor below always runs the same hooks. */
 export default function Budget() {
+  const { db, create } = useData();
+  if (db.budgets.length) return <BudgetEditor />;
+  const start = () => { const id = uid(); create('budgets', { id, name: 'New budget', order: 0 }); create('budgetLines', { id: uid(), budgetId: id, label: '', amount: '', order: 0, done: false, heading: false, skip: false }); };
+  return (
+    <div className="flex flex-col gap-[18px]">
+      <PageHeader eyebrow="Money" title="Budget Calculator" />
+      <Card><div className="empty flex flex-col items-center gap-3">Write items on the left, amounts on the right — the total adds itself up.<button className="btn btn-primary" onClick={start}>Start a budget</button></div></Card>
+    </div>
+  );
+}
+
+function BudgetEditor() {
   const { db, create, update, remove, notify } = useData();
   const budgets = db.budgets.slice().sort((a, b) => a.order - b.order);
   const [selId, setSelId] = useState('');
@@ -174,14 +187,7 @@ export default function Budget() {
     setNb(null);
   };
 
-  if (!sel) {
-    return (
-      <div className="flex flex-col gap-[18px]">
-        <PageHeader eyebrow="Money" title="Budget Calculator" />
-        <Card><div className="empty flex flex-col items-center gap-3">Write items on the left, amounts on the right — the total adds itself up.<button className="btn btn-primary" onClick={() => newBudget()}>Start a budget</button></div></Card>
-      </div>
-    );
-  }
+  if (!sel) return null; // can't happen: Budget only renders this when there is a budget
 
   const lines = linesOf(sel.id), total = totalOf(sel.id);
   const items = lines.filter((l) => !l.heading);
@@ -377,7 +383,7 @@ export default function Budget() {
   const addPaste = () => {
     const rows = parseBudgetLines(paste);
     if (!rows.length) return;
-    lines.filter((l) => !l.heading && !l.label.trim() && !l.amount.trim()).forEach((l) => remove('budgetLines', l.id));
+    lines.filter((l) => !l.heading && !l.label.trim() && !l.amount.trim()).forEach((l) => remove('budgetLines', l.id, undefined, { bin: false }));
     create('budgetLines', rows.map((r, i) => ({ ...blank(nextOrder + i, !!r.heading), label: r.label, amount: r.amount })), `Added ${rows.length} line${rows.length === 1 ? '' : 's'}`);
     setPaste('');
   };
@@ -386,7 +392,7 @@ export default function Budget() {
   const addCopied = (text: string) => {
     const names = parseCopiedItems(text);
     if (!names.length) return false;
-    lines.filter((l) => !l.heading && !l.label.trim() && !l.amount.trim()).forEach((l) => remove('budgetLines', l.id));
+    lines.filter((l) => !l.heading && !l.label.trim() && !l.amount.trim()).forEach((l) => remove('budgetLines', l.id, undefined, { bin: false }));
     create('budgetLines', [{ ...blank(nextOrder, true), label: 'Copied items' }, ...names.map((n, i) => ({ ...blank(nextOrder + 1 + i), label: n }))], `Added ${names.length} copied item${names.length === 1 ? '' : 's'}`);
     setCopyBox(null);
     return true;
@@ -433,7 +439,7 @@ export default function Budget() {
           <input className={`input num text-right ${l.done ? 'text-mute line-through decoration-2' : l.skip ? '!border-paused-line !bg-transparent text-rose-ink/80' : neg && ok ? 'text-rose-ink' : ''}`} aria-label="Amount" readOnly={selectMode} inputMode="decimal" value={l.amount} placeholder="৳ amount" aria-invalid={!!raw && !ok} onChange={(e) => update('budgetLines', l.id, { amount: e.target.value }, { debounce: true })} />
           {l.done ? <span className="text-right text-[12px] text-mint-ink">done<span className="max-md:hidden"> · not counted</span></span> : l.skip ? <span className="text-right text-[12px] font-medium text-rose-ink">paused<span className="max-md:hidden"> · not counted</span></span> : raw && <span className={`num text-right text-[12px] ${ok ? 'text-mute' : 'text-rose-ink'}`}>{!ok ? 'can’t read this' : /^-?[\d,]+$/.test(raw) ? '' : `= ${tk(v)}`}</span>}
         </div>
-        <IconButton icon="x" label="Remove line" className="mt-1" onClick={() => remove('budgetLines', l.id)} />
+        <IconButton icon="x" label="Remove line" className="mt-1" onClick={() => remove('budgetLines', l.id, undefined, { bin: !!(l.label.trim() || l.amount.trim()) })} />
       </li>
     );
   };
@@ -568,7 +574,7 @@ export default function Budget() {
                 {lines.some((x) => x.heading) && <option value="__top">Top (no section)</option>}
                 {lines.filter((x) => x.heading).map((h) => <option key={h.id} value={h.id}>{h.label || 'Untitled section'}</option>)}
               </select>
-              <button className="btn btn-sm btn-quiet btn-danger" onClick={() => { if (!confirmDel) return setConfirmDel(true); pickedLines.forEach((l) => remove('budgetLines', l.id)); notify(`${pickedLines.length} deleted`); setPicked([]); }}>{confirmDel ? 'Tap again to delete' : 'Delete'}</button>
+              <button className="btn btn-sm btn-quiet btn-danger" onClick={() => { if (!confirmDel) return setConfirmDel(true); pickedLines.forEach((l) => remove('budgetLines', l.id, `${pickedLines.length} line${pickedLines.length === 1 ? '' : 's'} deleted`)); setPicked([]); }}>{confirmDel ? 'Tap again to delete' : 'Delete'}</button>
               <span className="ml-auto flex items-center gap-1" title="Drag any selected ⋮⋮ to move them together">
                 <IconButton icon="x" label="Clear selection" onClick={() => { setPicked([]); setSelectMode(false); }} />
               </span>

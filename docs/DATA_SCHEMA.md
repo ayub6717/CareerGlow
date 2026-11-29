@@ -30,6 +30,7 @@ Values are written in RAW mode, so text that starts with `=` is stored as text, 
 | Note Sections | id, notebookId, name, color, order | `notebookId` → Notebooks.id |
 | Note Pages | id, sectionId, notebookId, title, body, level, order, createdAt, updatedAt | `sectionId` → Note Sections.id. `body` is cleaned HTML (max ~50,000 characters per cell). `level` 1 = subpage |
 | Planned Expenses | id, label, amount, order | the monthly plan |
+| Recycle Bin | id, batch, table, recordId, top, label, data, part, deletedAt | deleted rows wait here 7 days. `data` = the row as JSON (split over `part`s if long); one delete = one `batch`; `top` = the item you deleted |
 | Settings | id, value | keys: income, inflation, weeklyHours, emMonths, emSaved, emMonthly |
 
 ## Progress is calculated, not stored
@@ -42,3 +43,8 @@ subtopics** is one item (its own `done`). A topic is *Not Started* (0), *In Prog
 
 Deleting a skill also deletes its topics and subtopics; deleting a topic deletes its subtopics; deleting a goal
 deletes its budget lines, milestones, deposits and time log; deleting a budget deletes its lines; deleting a notebook deletes its sections and pages; deleting a section deletes its pages.
+
+Nothing is deleted straight away: the rows are first copied to **Recycle Bin**, then removed from their own sheet.
+Restore (in the app's Recycle bin page) writes them back with the same ids, so they return to the same place — and if
+the parent was deleted separately (e.g. the budget of a line), that comes back too. Entries older than 7 days are
+removed for good the next time the app loads; "Delete forever" and "Empty bin" remove them at once.

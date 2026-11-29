@@ -69,6 +69,11 @@ export interface NoteSection { id: string; notebookId: string; name: string; col
 /** `body` is sanitised HTML. `level` 1 = subpage (indented under the page above it). */
 export interface NotePage { id: string; sectionId: string; notebookId: string; title: string; body: string; level: number; order: number; createdAt: string; updatedAt: string }
 
+// ---------- Recycle bin ----------
+/** One deleted record. Everything removed by one delete action shares a `batch`; `top` marks what was actually deleted
+ *  (the rest came with it, e.g. a budget's lines). `data` is the record as JSON, split into `part`s if it is very long. */
+export interface TrashItem { id: string; batch: string; table: string; recordId: string; top: boolean; label: string; data: string; part: number; deletedAt: string }
+
 export interface Tables {
   settings: Setting;
   plannedExpenses: PlannedExpense;
@@ -94,6 +99,7 @@ export interface Tables {
   notebooks: Notebook;
   noteSections: NoteSection;
   notePages: NotePage;
+  trash: TrashItem;
 }
 export type TableName = keyof Tables;
 export type Row<T extends TableName> = Tables[T];
@@ -102,4 +108,4 @@ export type DB = { [K in TableName]: Tables[K][] };
 export type View =
   | 'overview' | 'goals' | 'goal' | 'tasks' | 'wallets' | 'budget' | 'reminders'
   | 'money' | 'money-cat' | 'money-add' | 'money-edit' | 'categories' | 'accounts' | 'account' | 'transfers' | 'transfer' | 'plan' | 'notes'
-  | 'jobs' | 'skills' | 'content' | 'review';
+  | 'jobs' | 'skills' | 'content' | 'review' | 'trash';
