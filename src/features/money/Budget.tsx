@@ -131,16 +131,28 @@ export default function Budget() {
 }
 
 function BudgetEditor() {
-  const { db, create, update, remove, notify } = useData();
+  const { db, create, update, remove, notify, setSetting } = useData();
   const budgets = db.budgets.slice().sort((a, b) => a.order - b.order);
-  const [selId, setSelId] = useState('');
+  // the open budget is remembered on this device, so coming back to the page opens the same one
+  const [selId, setSelIdRaw] = useState(() => { try { return localStorage.getItem('lifenest.budget.sel') || ''; } catch { return ''; } });
+  const setSelId = (id: string) => { setSelIdRaw(id); try { localStorage.setItem('lifenest.budget.sel', id); } catch { /* private mode */ } };
   const [paste, setPaste] = useState('');
   const [copyBox, setCopyBox] = useState<string | null>(null); // the "+ Add copied items" paste box (null = closed)
   // Per-section view of done lines: hide them, or show them at the end. Only changes what you see — the saved order stays.
   // old saved form was { hide, last } (done items only) — still understood
   type DoneView = { hide?: boolean; last?: boolean; done?: Place; paused?: Place };
-  const [doneView, setDoneView] = useState<Record<string, DoneView>>(() => { try { return JSON.parse(localStorage.getItem('lifenest.budget.doneView') || '{}'); } catch { return {}; } });
-  const setView = (id: string, v: DoneView) => setDoneView((m) => { const next = { ...m, [id]: v }; try { localStorage.setItem('lifenest.budget.doneView', JSON.stringify(next)); } catch { /* private mode */ } return next; });
+  // Saved in the Google Sheet (Settings → budgetView), so it stays after a refresh, on every device and browser.
+  // Older versions kept it in this browser only — that copy is still read as a fallback.
+  const savedView = db.settings.find((x) => x.id === 'budgetView')?.value;
+  const doneView: Record<string, DoneView> = (() => {
+    try { if (savedView) return JSON.parse(savedView); } catch { /* bad cell → ignore */ }
+    try { return JSON.parse(localStorage.getItem('lifenest.budget.doneView') || '{}'); } catch { return {}; }
+  })();
+  const setView = (id: string, v: DoneView) => {
+    const heads = new Set([...db.budgetLines.filter((l) => l.heading).map((l) => l.id), ...db.budgets.map((b) => `top:${b.id}`)]);
+    const next = Object.fromEntries(Object.entries({ ...doneView, [id]: v }).filter(([k]) => heads.has(k))); // forget deleted sections
+    setSetting('budgetView', JSON.stringify(next), false);
+  };
   // ---- drag & drop: grab the ⋮⋮ handle and drop the row anywhere (also onto a section title) ----
   const [drag, setDrag] = useState<{ id: string; dy: number; drop: number; lineY: number } | null>(null);
   const dragRef = useRef<{ id: string; startY: number; drop: number } | null>(null);
@@ -480,7 +492,18 @@ function BudgetEditor() {
 
       <div className="flex flex-wrap items-start gap-5">
         <Card className="flex min-w-0 flex-[999_1_480px] flex-col gap-3">
-          <input aria-label="Budget name" className="input input-ghost !pl-0 font-display !text-[22px] font-semibold" value={sel.name} placeholder="Budget name" onChange={(e) => update('budgets', sel.id, { name: e.target.value }, { debounce: true })} />
+          <div className="flex items-center gap-2">
+            <input aria-label="Budget name" className="input input-ghost min-w-0 flex-1 !pl-0 font-display !text-[22px] font-semibold" value={sel.name} placeholder="Budget name" onChange={(e) => update('budgets', sel.id, { name: e.target.value }, { debounce: true })} />
+            {(() => {
+              // View menu for the lines that are not inside a section (the ones at the top)
+              const top = groups[0] && !groups[0].head ? groups[0].items : [];
+              const dN = top.filter((l) => l.done).length, pN = top.filter((l) => l.skip && !l.done).length;
+              if (!dN && !pN) return null;
+              const dv = doneView[`top:${sel.id}`] || {};
+              const vd: Place = dv.done ?? 'place', vp: Place = dv.paused ?? 'place';
+              return <ViewMenu doneN={dN} pausedN={pN} done={vd} paused={vp} onChange={(k, p) => setView(`top:${sel.id}`, { done: vd, paused: vp, [k]: p })} />;
+            })()}
+          </div>
           <div className="flex gap-2 text-[13px] text-mute"><span className="w-[88px] shrink-0" aria-hidden="true" /><span className="w-9 shrink-0 text-center">±</span><span className="flex-[1.4_1_0]">Item</span><span className="flex-[1_1_0] pr-11 text-right">Amount (৳)</span></div>
 
           <div ref={listRef} className={`relative flex flex-col gap-2.5 ${drag ? 'select-none' : ''}`}>
@@ -489,7 +512,8 @@ function BudgetEditor() {
               const sub = g.items.reduce((a, l) => a + valueOf(l), 0);
               const n = g.items.filter((l) => valueOf(l) !== 0).length;
               const hi = g.head ? lines.findIndex((x) => x.id === g.head!.id) : -1;
-              const dv = (g.head && doneView[g.head.id]) || {};
+              const vKey = g.head?.id ?? `top:${sel.id}`; // lines without a section use the budget's own setting
+              const dv = doneView[vKey] || {};
               const vDone: Place = dv.done ?? (dv.hide ? 'hide' : dv.last ? 'end' : 'place');
               const vPaused: Place = dv.paused ?? 'place';
               const doneN = g.items.filter((l) => l.done).length;
@@ -502,7 +526,7 @@ function BudgetEditor() {
                 ...g.items.filter((l) => l.done && vDone === 'end'),
               ];
               const hiddenDone = vDone === 'hide' ? doneN : 0, hiddenPaused = vPaused === 'hide' ? pausedN : 0;
-              const setPlace = (k: 'done' | 'paused', p: Place) => setView(g.head!.id, { done: vDone, paused: vPaused, [k]: p });
+              const setPlace = (k: 'done' | 'paused', p: Place) => setView(vKey, { done: vDone, paused: vPaused, [k]: p });
               return (
                 <section key={g.head?.id ?? `top${gi}`} style={g.head ? dragStyle(g.head.id) : undefined}
                   className={`${g.head ? 'rounded-xl border border-line-soft bg-bg/50 px-2.5 pb-1 pt-1.5' : ''} ${g.head && drag?.id === g.head.id ? 'shadow-pop ring-1 ring-pri-line' : ''} ${g.head && drag && drag.id !== g.head.id && !lines.find((x) => x.id === drag.id)?.heading && lines[drag.drop - 1]?.id === g.head.id ? 'ring-2 ring-pri-line-strong' : ''}`}>

@@ -126,11 +126,16 @@ export class GoogleSheetsStorage implements StorageService {
     return r.spreadsheetId;
   }
 
-  /** Adds any missing worksheets and header columns. Never deletes or reorders the user's data. */
-  async ensureSchema(): Promise<void> {
+  /** Worksheet ids (needed to delete rows) and the spreadsheet title. */
+  private async loadMeta(): Promise<void> {
     const meta = await call<SheetMeta>(this.auth, `${this.api}/${this.id}?fields=properties.title,sheets.properties(sheetId,title)`);
     this.label = meta.properties.title;
     meta.sheets.forEach((s) => this.sheetIds.set(s.properties.title, s.properties.sheetId));
+  }
+
+  /** Adds any missing worksheets and header columns. Never deletes or reorders the user's data. */
+  async ensureSchema(): Promise<void> {
+    await this.loadMeta();
     const missing = TABLES.filter((t) => !this.sheetIds.has(SCHEMA[t].sheet));
     if (missing.length) {
       const r = await call<{ replies: { addSheet: { properties: { sheetId: number; title: string } } }[] }>(this.auth, `${this.api}/${this.id}:batchUpdate`, {
@@ -156,10 +161,31 @@ export class GoogleSheetsStorage implements StorageService {
     }
   }
 
+  /** Fast path: one request reads every sheet (header row included). Only when a sheet is missing (first run, or a
+   *  new feature added a sheet) does it fall back to setting the sheets up first. */
   async loadAll(): Promise<LoadResult> {
-    await this.ensureSchema();
     const ranges = TABLES.map((t) => `ranges=${encodeURIComponent(`${q(SCHEMA[t].sheet)}!A1:ZZ`)}`).join('&');
-    const got = await call<BatchGet>(this.auth, `${this.api}/${this.id}/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&${ranges}`);
+    const url = `${this.api}/${this.id}/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&${ranges}`;
+    let got: BatchGet;
+    try {
+      got = await call<BatchGet>(this.auth, url);
+    } catch (e) {
+      if (!(e instanceof SheetsError) || e.status !== 400) throw e; // 400 = a range names a sheet that doesn't exist yet
+      await this.ensureSchema();
+      got = await call<BatchGet>(this.auth, url);
+    }
+    // header rows: remember them, and add any column a newer version of the app needs
+    const fixes: { range: string; values: string[][] }[] = [];
+    TABLES.forEach((t, i) => {
+      const cur = (got.valueRanges[i]?.values?.[0] ?? []).map((x) => String(x).trim());
+      const want = headers(t);
+      const add = want.filter((h) => !cur.includes(h));
+      this.heads.set(t, cur.length ? [...cur, ...add] : want);
+      if (!cur.length) fixes.push({ range: `${q(SCHEMA[t].sheet)}!A1`, values: [want] });
+      else if (add.length) fixes.push({ range: `${q(SCHEMA[t].sheet)}!${colLetter(cur.length + 1)}1`, values: [add] });
+    });
+    if (fixes.length) await call(this.auth, `${this.api}/${this.id}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data: fixes }) });
+    if (!this.sheetIds.size) void this.loadMeta().catch(() => { /* fetched again when a delete needs it */ });
     const db = emptyDB() as Record<TableName, unknown[]>;
     const warnings: string[] = [];
     TABLES.forEach((t, i) => {
@@ -225,6 +251,7 @@ export class GoogleSheetsStorage implements StorageService {
 
   async remove(items: { table: TableName; ids: string[] }[]): Promise<void> {
     if (!this.heads.size) await this.ensureSchema();
+    if (!this.sheetIds.size) await this.loadMeta();
     const requests: { deleteDimension: { range: { sheetId: number; dimension: 'ROWS'; startIndex: number; endIndex: number } } }[] = [];
     for (const { table, ids } of items) {
       if (!ids.length) continue;

@@ -3,6 +3,7 @@ import type { DB, TableName, Tables, TrashItem, View } from '../types';
 import { SCHEMA, emptyDB } from './schema';
 import { NO_TRASH, PARENTS, TABLE_LABEL, TABLE_VIEW, groupTrash, isExpired, labelOf, splitData } from '../lib/trash';
 import type { StorageService } from './storage';
+import { readSnapshot, writeSnapshot } from '../lib/cache';
 
 type Op = { kind: 'upsert'; table: TableName; id: string } | { kind: 'upsertMany'; table: TableName; ids: string[] } | { kind: 'remove'; items: { table: TableName; ids: string[] }[] };
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error';
@@ -13,6 +14,8 @@ interface Ctx {
   db: DB;
   storage: StorageService;
   loadState: 'loading' | 'ready' | 'error';
+  /** True while the saved copy is on screen and fresh data is being fetched from the sheet. */
+  syncing: boolean;
   loadError: string;
   warnings: string[];
   save: { state: SaveState; error: string; pending: number };
@@ -42,6 +45,9 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
   const [warnings, setWarnings] = useState<string[]>([]);
   const [save, setSave] = useState<Ctx['save']>({ state: 'idle', error: '', pending: 0 });
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  const readyRef = useRef(false);
+  const cacheKey = storage.kind === 'google' ? `sheet:${(storage as unknown as { id: string }).id}` : null;
 
   const queue = useRef<Promise<void>>(Promise.resolve());
   const pending = useRef(0);
@@ -130,35 +136,68 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
     run({ kind: 'remove', items: list }, toast);
   }, [run]);
 
-  const load = useCallback(async (silent = false) => {
+  const load = useCallback(async (silent = false): Promise<boolean> => {
     if (!silent) {
       // save everything typed so far before reading the sheet again — otherwise the reload would bring back old values
       flushTimers();
       await queue.current;
-      setLoadState('loading');
+      // Refresh button: keep the page on screen (with a "Syncing" note) instead of a blank loading screen
+      if (readyRef.current) setSyncing(true); else setLoadState('loading');
     }
     const seq = edits.current;
     try {
       const r = await storage.loadAll();
       // Background refresh (tab focus): if you edited anything while it was loading, or a save is still on its way,
       // keep what's on screen — applying the older sheet copy is what made freshly typed values vanish.
-      if (silent && (edits.current !== seq || pending.current > 0 || timers.current.size > 0 || failed.current.length > 0)) return;
+      if (silent && (edits.current !== seq || pending.current > 0 || timers.current.size > 0 || failed.current.length > 0)) return false;
       commit(r.db);
       setWarnings(r.warnings);
-      setLoadState('ready');
+      setLoadState('ready'); readyRef.current = true;
       setLoadError('');
+      if (!silent) setSyncing(false);
       lastLoad.current = Date.now();
       // Recycle bin: anything deleted more than 7 days ago goes for good
       const old = r.db.trash.filter((t) => isExpired(t.deletedAt)).map((t) => t.id);
       if (old.length) hardRemove([{ table: 'trash', ids: old }]);
+      return true;
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not load your data.';
       if (silent) notify(`Couldn't refresh: ${msg}`, 'error');
+      else if (readyRef.current) { setSyncing(false); notify(`Couldn't refresh: ${msg}`, 'error'); }
       else { setLoadError(msg); setLoadState('error'); }
+      return false;
     }
   }, [storage, notify, flushTimers, hardRemove]);
 
-  useEffect(() => { void load(); }, [load]);
+  // Open instantly from the copy saved in this browser, then fetch fresh data from the sheet in the background.
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const snap = cacheKey ? await readSnapshot(cacheKey) : null;
+      if (!alive) return;
+      if (!snap) { await load(); return; }
+      commit({ ...emptyDB(), ...snap.db }); // tables added since the copy was saved start empty
+      setLoadState('ready'); readyRef.current = true; lastLoad.current = Date.now();
+      setSyncing(true);
+      // if you start editing before the fresh data arrives, wait until your edits are saved and fetch again
+      for (let i = 0; i < 4 && alive; i++) {
+        const seq = edits.current;
+        if (await load(true)) break;
+        if (edits.current === seq && failed.current.length === 0 && pending.current === 0 && timers.current.size === 0) break; // a real error (already shown)
+        await new Promise((r) => setTimeout(r, 1500));
+        await queue.current;
+      }
+      if (alive) setSyncing(false);
+    })();
+    return () => { alive = false; };
+  }, [load, cacheKey]);
+
+  // Keep the saved copy up to date (a moment after changes settle).
+  useEffect(() => {
+    if (!cacheKey || loadState !== 'ready') return;
+    const t = setTimeout(() => { void writeSnapshot(cacheKey, dbRef.current); }, 1200);
+    return () => clearTimeout(t);
+  }, [db, loadState, cacheKey]);
 
   // Keep the UI in sync with edits made directly in the spreadsheet (on tab focus, if nothing is unsaved).
   useEffect(() => {
@@ -305,8 +344,8 @@ export function DataProvider({ storage, children }: { storage: StorageService; c
   }, [run]);
 
   const value = useMemo<Ctx>(() => ({
-    db, storage, loadState, loadError, warnings, save, retrySave, reload: () => load(), create, update, remove, restoreTrash, purgeTrash, setSetting, toasts, notify,
-  }), [db, storage, loadState, loadError, warnings, save, retrySave, load, create, update, remove, restoreTrash, purgeTrash, setSetting, toasts, notify]);
+    db, storage, loadState, syncing, loadError, warnings, save, retrySave, reload: async () => { await load(); }, create, update, remove, restoreTrash, purgeTrash, setSetting, toasts, notify,
+  }), [db, storage, loadState, syncing, loadError, warnings, save, retrySave, load, create, update, remove, restoreTrash, purgeTrash, setSetting, toasts, notify]);
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }

@@ -4,6 +4,7 @@ import { GoogleAuth } from './storage/googleAuth';
 import { DemoStorage, GoogleSheetsStorage, type StorageService } from './storage/storage';
 import { DataProvider } from './storage/DataContext';
 import { demoDB } from './lib/seed';
+import { clearSnapshot } from './lib/cache';
 import ConnectScreen from './features/setup/ConnectScreen';
 import AppShell from './components/layout/AppShell';
 
@@ -40,7 +41,7 @@ function OAuthApp() {
   }
 
   const disconnect = (forget: boolean) => {
-    if (forget) saveSpreadsheetId(null);
+    if (forget) { saveSpreadsheetId(null); if (storage instanceof GoogleSheetsStorage) void clearSnapshot(`sheet:${storage.id}`); }
     if (storage.kind === 'google') auth?.signOut();
     setStorage(null);
   };

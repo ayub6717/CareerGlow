@@ -209,16 +209,19 @@ function Tab({ on, icon, label, onClick }: { on: boolean; icon: string; label: s
 }
 
 function SaveStatus() {
-  const { save, retrySave, storage } = useData();
+  const { save, retrySave, storage, syncing } = useData();
   if (storage.kind === 'demo') return null;
+  if (syncing && save.state !== 'error') return <span className="flex items-center gap-2 text-[13px] text-mute" role="status" title="Showing the copy saved on this device while the latest data loads"><span className="size-3 animate-spin rounded-full border-2 border-pri-soft border-t-pri" />Syncing with Google Sheets…</span>;
   if (save.state === 'error') return <button className="btn btn-sm bg-rose-soft text-rose-ink" onClick={retrySave} title={save.error}>Not saved — Retry</button>;
   if (save.state === 'saving') return <span className="flex items-center gap-2 text-[13px] text-mute" role="status"><span className="size-3 animate-spin rounded-full border-2 border-pri-soft border-t-pri" />Saving…</span>;
   if (save.state === 'saved') return <span className="flex items-center gap-1.5 text-[13px] text-mint-ink" role="status"><span className="size-2 rounded-full bg-mint" />Saved to Google Sheets</span>;
   return null;
 }
 function SaveDot() {
-  const { save, retrySave, storage } = useData();
-  if (storage.kind === 'demo' || save.state === 'idle') return null;
+  const { save, retrySave, storage, syncing } = useData();
+  if (storage.kind === 'demo') return null;
+  if (syncing && save.state !== 'error') return <span className="mr-2 flex items-center gap-1.5 text-[12px] text-mute" role="status"><span className="size-3 animate-spin rounded-full border-2 border-pri-soft border-t-pri" />Syncing</span>;
+  if (save.state === 'idle') return null;
   if (save.state === 'error') return <button className="btn btn-sm mr-1 bg-rose-soft text-rose-ink" onClick={retrySave}>Retry</button>;
   return <span className="mr-2 flex items-center gap-1.5 text-[12px] text-mute" role="status">{save.state === 'saving' ? <><span className="size-3 animate-spin rounded-full border-2 border-pri-soft border-t-pri" />Saving</> : <><span className="size-2 rounded-full bg-mint" />Saved</>}</span>;
 }
